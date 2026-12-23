@@ -10,7 +10,7 @@ from homeassistant.core import HomeAssistant
 from .const import CONF_BOARD_ID, CONF_WEBHOOKS, SUBENTRY_BOARD
 from .coordinator import TrelloConfigEntry
 
-TO_REDACT = {"token", "webhooks"}
+TO_REDACT = {"token", "webhooks", "retired_webhooks"}
 
 
 async def async_get_config_entry_diagnostics(

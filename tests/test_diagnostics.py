@@ -69,3 +69,11 @@ async def test_diagnostics_show_webhook_presence(hass, loaded):
     diag = await async_get_config_entry_diagnostics(hass, loaded)
     (b1,) = diag["boards"]
     assert b1["has_webhook"] is False
+
+
+async def test_diagnostics_redacts_retired_webhook_ids(hass, loaded):
+    hass.config_entries.async_update_entry(
+        loaded, data={**loaded.data, "retired_webhooks": ["retired-hook-id"]}
+    )
+    diag = await async_get_config_entry_diagnostics(hass, loaded)
+    assert "retired-hook-id" not in str(diag)
