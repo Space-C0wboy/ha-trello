@@ -70,6 +70,13 @@ async def _delete_cloudhook(hass: HomeAssistant, webhook_id: str) -> None:
     await cloud.async_delete_cloudhook(hass, webhook_id)
 
 
+async def delete_cloudhook_quietly(hass: HomeAssistant, webhook_id: str) -> None:
+    try:
+        await _delete_cloudhook(hass, webhook_id)
+    except (HomeAssistantError, ValueError):  # CloudNotAvailable, or no cloudhook for this id
+        pass
+
+
 def signature(secret: str, body: bytes, callback_url: str) -> str:
     """Trello's X-Trello-Webhook: base64(HMAC-SHA1(client secret, body + callback URL))."""
     digest = hmac.new(secret.encode(), body + callback_url.encode(), hashlib.sha1).digest()
@@ -245,13 +252,7 @@ class WebhookManager:
         if webhook_id := state.get("webhook_id"):
             if deleted or not save:
                 self._unregister(webhook_id)
-                try:
-                    await _delete_cloudhook(self.hass, webhook_id)
-                except (
-                    HomeAssistantError,
-                    ValueError,
-                ):  # CloudNotAvailable, or no cloudhook for this id
-                    pass
+                await delete_cloudhook_quietly(self.hass, webhook_id)
             else:
                 self._retire(webhook_id)
         self.failures.pop(board_id, None)

@@ -612,3 +612,14 @@ async def test_callback_url_not_in_debug_log(
     ]
     assert [m for m in logged if "ha.example.org" in m] == []
     assert sum("rejected" in m and "Trello webhook" in m for m in logged) >= 3
+
+
+async def test_entry_removal_deletes_retired_cloudhooks(hass, webhook_entry, mock_trello):
+    """Once the account is gone nothing answers 410 for a retired id, so its cloudhook must go too."""
+    hass.config_entries.async_update_entry(
+        webhook_entry, data={**webhook_entry.data, "webhooks": {}, "retired_webhooks": ["old"]}
+    )
+    with patch(f"{CLOUD}._delete_cloudhook", AsyncMock()) as delete:
+        assert await hass.config_entries.async_remove(webhook_entry.entry_id)
+        await hass.async_block_till_done()
+    assert [c.args[1] for c in delete.await_args_list] == ["old"]
