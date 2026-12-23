@@ -590,3 +590,25 @@ async def test_undecodable_body_is_400(
     )
     _assert_quiet(caplog, webhook_id)
     assert resp.status == 400
+
+
+async def test_callback_url_not_in_debug_log(
+    hass, setup_credentials, mock_trello, external_url, caplog
+):
+    """Trello's error text can quote the callback URL; debug logs get pasted into public issues."""
+    caplog.set_level(logging.DEBUG, logger="custom_components.trello_todo")
+    entry = make_entry(hass)
+    _store(hass, entry, f"{EXTERNAL}/api/webhook/hid")
+    text = f"URL ({EXTERNAL}/api/webhook/hid) did not return 200"
+    mock_trello.get(f"{WEBHOOKS_URL}/w1", status=400, body=text)  # health check
+    mock_trello.get(f"{WEBHOOKS_URL}/w1", status=404)  # gone: delete it, create a new one
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", status=400, body=text)
+    mock_trello.post(CREATE_URL, status=400, body=text)
+    await _setup(hass, entry, mock_trello)
+    await entry.runtime_data.webhooks.async_ensure(_coordinator(entry))
+    assert len(calls(mock_trello, "POST", WEBHOOKS_URL)) == 1
+    logged = [
+        r.getMessage() for r in caplog.records if r.name.startswith("custom_components.trello_todo")
+    ]
+    assert [m for m in logged if "ha.example.org" in m] == []
+    assert sum("rejected" in m and "Trello webhook" in m for m in logged) >= 3
