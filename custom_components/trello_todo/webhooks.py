@@ -393,11 +393,14 @@ class WebhookManager:
             return web.Response(status=HTTPStatus.GONE)
         # text(), not read(): Nabu Casa delivers cloudhooks as a MockRequest without read(). Trello sends UTF-8,
         # so re-encoding gives back the exact bytes it signed.
-        body = (await request.text()).encode("utf-8")
+        try:
+            body = (await request.text()).encode("utf-8")
+        except (ValueError, LookupError, web.HTTPException):  # not UTF-8, or an unknown charset
+            return web.Response(status=HTTPStatus.BAD_REQUEST)
         expected = signature(self._secret, body, callback_url)
-        if not self._secret or not hmac.compare_digest(
-            request.headers.get("X-Trello-Webhook", ""), expected
-        ):
+        # Compared as bytes: compare_digest raises on non-ASCII text, and the header can hold anything.
+        given = request.headers.get("X-Trello-Webhook", "").encode("utf-8", "surrogatepass")
+        if not self._secret or not hmac.compare_digest(given, expected.encode()):
             self.bad_signatures += 1
             streak = self._bad_streak.get(board_id, 0) + 1
             self._bad_streak[board_id] = streak

@@ -553,3 +553,40 @@ async def test_cloudhook_delivery_mock_request(hass, webhook_entry):
     attrs = hass.states.get("event.household_activity").attributes
     assert attrs["event_type"] == "comment_added"
     assert attrs["comment"] == "On it 🚀"
+
+
+def _assert_quiet(caplog, webhook_id):
+    """No traceback, and the webhook id (a capability) stays out of the log."""
+    assert [r.getMessage() for r in caplog.records if r.exc_info] == []
+    # HA core logs every request path at DEBUG/INFO; only our own lines and real warnings count here.
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.WARNING or r.name.startswith("custom_components.trello_todo")
+    ]
+    assert webhook_id not in "\n".join(lines)
+
+
+async def test_non_ascii_signature_is_401(hass, hass_client_no_auth, webhook_entry, caplog):
+    caplog.clear()
+    resp = await _post(hass, hass_client_no_auth, webhook_entry, b"{}", "é")
+    _assert_quiet(caplog, webhook_entry.data["webhooks"]["b1"]["webhook_id"])
+    assert resp.status == 401
+    assert webhook_entry.runtime_data.webhooks.bad_signatures == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [(b"\xff\xfe", "application/json"), (b"{}", "application/json; charset=no-such-codec")],
+)
+async def test_undecodable_body_is_400(
+    hass, hass_client_no_auth, webhook_entry, caplog, body, content_type
+):
+    webhook_id = webhook_entry.data["webhooks"]["b1"]["webhook_id"]
+    client = await hass_client_no_auth()
+    caplog.clear()
+    resp = await client.post(
+        f"/api/webhook/{webhook_id}", data=body, headers={"Content-Type": content_type}
+    )
+    _assert_quiet(caplog, webhook_id)
+    assert resp.status == 400
