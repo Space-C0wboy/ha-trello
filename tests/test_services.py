@@ -631,3 +631,36 @@ async def test_entity_id_two_items_invalid(hass, loaded):
             "move_card",
             {"entity_id": ["todo.alex", "todo.sam"], "card_name": "x", "list": "Sam"},
         )
+
+
+@pytest.mark.parametrize(
+    ("ref", "path"),
+    [
+        ("abc12345", "abc12345"),
+        ("5f0c2b3a4d5e6f7a8b9c0d1e", "5f0c2b3a4d5e6f7a8b9c0d1e"),
+        ("https://trello.com/c/abc12345", "abc12345"),
+        ("https://trello.com/c/abc12345/7-buy-stamps?filter=x", "abc12345"),
+        (" trello.com/c/abc12345/ ", "abc12345"),
+    ],
+)
+async def test_every_card_reference_form_works(hass, loaded, mock_trello, ref, path):
+    _card_get(mock_trello, path)
+    mock_trello.post(f"{API}/cards/{path}/actions/comments", payload={"id": "act1"})
+    result = await _call(hass, "add_comment", {"card": ref, "text": "hi"}, response=True)
+    assert result["comment_id"] == "act1"
+
+
+@pytest.mark.parametrize("ref", ["../lists/l_alex", "c1/checklists", "c1?fields=id", "c1#x", "é1"])
+async def test_card_reference_cannot_change_the_request_path(hass, loaded, mock_trello, ref):
+    before = sum(len(c) for c in mock_trello.requests.values())
+    with pytest.raises(ServiceValidationError) as info:
+        await _call(hass, "add_comment", {"card": ref, "text": "hi"})
+    assert info.value.translation_key == "card_not_found"
+    assert sum(len(c) for c in mock_trello.requests.values()) == before
+
+
+async def test_card_id_trello_rejects_is_card_not_found(hass, loaded, mock_trello):
+    mock_trello.get(card_url("abc"), status=400, body="invalid id")
+    with pytest.raises(ServiceValidationError) as info:
+        await _call(hass, "archive_card", {"card": "abc"})
+    assert info.value.translation_key == "card_not_found"
