@@ -400,7 +400,8 @@ class WebhookManager:
         # so re-encoding gives back the exact bytes it signed.
         try:
             body = (await request.text()).encode("utf-8")
-        except (ValueError, LookupError, web.HTTPException):  # not UTF-8, or an unknown charset
+        # Not UTF-8, an unknown charset, or a body that does not decompress.
+        except (ValueError, LookupError, web.HTTPException, web.RequestPayloadError):
             return web.Response(status=HTTPStatus.BAD_REQUEST)
         expected = signature(self._secret, body, callback_url)
         # Compared as bytes: compare_digest raises on non-ASCII text, and the header can hold anything.
@@ -422,7 +423,7 @@ class WebhookManager:
             self._ok(coordinator)
         try:
             action = json.loads(body)["action"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             return web.Response(status=HTTPStatus.BAD_REQUEST)
         if not isinstance(action, dict):
             return web.Response(status=HTTPStatus.BAD_REQUEST)

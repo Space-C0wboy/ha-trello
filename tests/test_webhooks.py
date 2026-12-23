@@ -592,6 +592,40 @@ async def test_undecodable_body_is_400(
     assert resp.status == 400
 
 
+@pytest.mark.parametrize(
+    ("encoding", "body"), [("gzip", b"notgzip"), ("deflate", b"\xff\xff\xff\xff")]
+)
+async def test_body_that_does_not_decompress_is_400(
+    hass, hass_client_no_auth, webhook_entry, caplog, encoding, body
+):
+    webhook_id = webhook_entry.data["webhooks"]["b1"]["webhook_id"]
+    client = await hass_client_no_auth()
+    caplog.clear()
+    resp = await client.post(
+        f"/api/webhook/{webhook_id}", data=body, headers={"Content-Encoding": encoding}
+    )
+    assert resp.status == 400
+    # aiohttp logs its own traceback, without the id, when it drains such a body after our answer.
+    caplog.handler.records = [r for r in caplog.records if r.name != "aiohttp.server"]
+    _assert_quiet(caplog, webhook_id)
+
+
+async def test_signed_body_nested_too_deeply_is_400(
+    hass, hass_client_no_auth, webhook_entry, caplog
+):
+    stored = webhook_entry.data["webhooks"]["b1"]
+    body = b"[" * 100_000
+    client = await hass_client_no_auth()
+    caplog.clear()
+    resp = await client.post(
+        f"/api/webhook/{stored['webhook_id']}",
+        data=body,
+        headers={"X-Trello-Webhook": signature(CLIENT_SECRET, body, stored["callback_url"])},
+    )
+    _assert_quiet(caplog, stored["webhook_id"])
+    assert resp.status == 400
+
+
 async def test_callback_url_not_in_debug_log(
     hass, setup_credentials, mock_trello, external_url, caplog
 ):
