@@ -644,7 +644,7 @@ async def test_callback_url_not_in_debug_log(
     logged = [
         r.getMessage() for r in caplog.records if r.name.startswith("custom_components.trello_todo")
     ]
-    assert [m for m in logged if "ha.example.org" in m] == []
+    assert "/api/webhook/" not in "\n".join(logged)
     assert sum("rejected" in m and "Trello webhook" in m for m in logged) >= 3
 
 
