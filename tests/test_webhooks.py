@@ -553,3 +553,107 @@ async def test_cloudhook_delivery_mock_request(hass, webhook_entry):
     attrs = hass.states.get("event.household_activity").attributes
     assert attrs["event_type"] == "comment_added"
     assert attrs["comment"] == "On it 🚀"
+
+
+def _assert_quiet(caplog, webhook_id):
+    """No traceback, and the webhook id (a capability) stays out of the log."""
+    assert [r.getMessage() for r in caplog.records if r.exc_info] == []
+    # HA core logs every request path at DEBUG/INFO; only our own lines and real warnings count here.
+    lines = [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno >= logging.WARNING or r.name.startswith("custom_components.trello_todo")
+    ]
+    assert webhook_id not in "\n".join(lines)
+
+
+async def test_non_ascii_signature_is_401(hass, hass_client_no_auth, webhook_entry, caplog):
+    caplog.clear()
+    resp = await _post(hass, hass_client_no_auth, webhook_entry, b"{}", "é")
+    _assert_quiet(caplog, webhook_entry.data["webhooks"]["b1"]["webhook_id"])
+    assert resp.status == 401
+    assert webhook_entry.runtime_data.webhooks.bad_signatures == 1
+
+
+@pytest.mark.parametrize(
+    ("body", "content_type"),
+    [(b"\xff\xfe", "application/json"), (b"{}", "application/json; charset=no-such-codec")],
+)
+async def test_undecodable_body_is_400(
+    hass, hass_client_no_auth, webhook_entry, caplog, body, content_type
+):
+    webhook_id = webhook_entry.data["webhooks"]["b1"]["webhook_id"]
+    client = await hass_client_no_auth()
+    caplog.clear()
+    resp = await client.post(
+        f"/api/webhook/{webhook_id}", data=body, headers={"Content-Type": content_type}
+    )
+    _assert_quiet(caplog, webhook_id)
+    assert resp.status == 400
+
+
+@pytest.mark.parametrize(
+    ("encoding", "body"), [("gzip", b"notgzip"), ("deflate", b"\xff\xff\xff\xff")]
+)
+async def test_body_that_does_not_decompress_is_400(
+    hass, hass_client_no_auth, webhook_entry, caplog, encoding, body
+):
+    webhook_id = webhook_entry.data["webhooks"]["b1"]["webhook_id"]
+    client = await hass_client_no_auth()
+    caplog.clear()
+    resp = await client.post(
+        f"/api/webhook/{webhook_id}", data=body, headers={"Content-Encoding": encoding}
+    )
+    assert resp.status == 400
+    # aiohttp logs its own traceback, without the id, when it drains such a body after our answer.
+    caplog.handler.records = [r for r in caplog.records if r.name != "aiohttp.server"]
+    _assert_quiet(caplog, webhook_id)
+
+
+async def test_signed_body_nested_too_deeply_is_400(
+    hass, hass_client_no_auth, webhook_entry, caplog
+):
+    stored = webhook_entry.data["webhooks"]["b1"]
+    body = b"[" * 100_000
+    client = await hass_client_no_auth()
+    caplog.clear()
+    resp = await client.post(
+        f"/api/webhook/{stored['webhook_id']}",
+        data=body,
+        headers={"X-Trello-Webhook": signature(CLIENT_SECRET, body, stored["callback_url"])},
+    )
+    _assert_quiet(caplog, stored["webhook_id"])
+    assert resp.status == 400
+
+
+async def test_callback_url_not_in_debug_log(
+    hass, setup_credentials, mock_trello, external_url, caplog
+):
+    """Trello's error text can quote the callback URL; debug logs get pasted into public issues."""
+    caplog.set_level(logging.DEBUG, logger="custom_components.trello_todo")
+    entry = make_entry(hass)
+    _store(hass, entry, f"{EXTERNAL}/api/webhook/hid")
+    text = f"URL ({EXTERNAL}/api/webhook/hid) did not return 200"
+    mock_trello.get(f"{WEBHOOKS_URL}/w1", status=400, body=text)  # health check
+    mock_trello.get(f"{WEBHOOKS_URL}/w1", status=404)  # gone: delete it, create a new one
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", status=400, body=text)
+    mock_trello.post(CREATE_URL, status=400, body=text)
+    await _setup(hass, entry, mock_trello)
+    await entry.runtime_data.webhooks.async_ensure(_coordinator(entry))
+    assert len(calls(mock_trello, "POST", WEBHOOKS_URL)) == 1
+    logged = [
+        r.getMessage() for r in caplog.records if r.name.startswith("custom_components.trello_todo")
+    ]
+    assert "/api/webhook/" not in "\n".join(logged)
+    assert sum("rejected" in m and "Trello webhook" in m for m in logged) >= 3
+
+
+async def test_entry_removal_deletes_retired_cloudhooks(hass, webhook_entry, mock_trello):
+    """Once the account is gone nothing answers 410 for a retired id, so its cloudhook must go too."""
+    hass.config_entries.async_update_entry(
+        webhook_entry, data={**webhook_entry.data, "webhooks": {}, "retired_webhooks": ["old"]}
+    )
+    with patch(f"{CLOUD}._delete_cloudhook", AsyncMock()) as delete:
+        assert await hass.config_entries.async_remove(webhook_entry.entry_id)
+        await hass.async_block_till_done()
+    assert [c.args[1] for c in delete.await_args_list] == ["old"]

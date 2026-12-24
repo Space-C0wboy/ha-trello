@@ -70,6 +70,13 @@ async def _delete_cloudhook(hass: HomeAssistant, webhook_id: str) -> None:
     await cloud.async_delete_cloudhook(hass, webhook_id)
 
 
+async def delete_cloudhook_quietly(hass: HomeAssistant, webhook_id: str) -> None:
+    try:
+        await _delete_cloudhook(hass, webhook_id)
+    except (HomeAssistantError, ValueError):  # CloudNotAvailable, or no cloudhook for this id
+        pass
+
+
 def signature(secret: str, body: bytes, callback_url: str) -> str:
     """Trello's X-Trello-Webhook: base64(HMAC-SHA1(client secret, body + callback URL))."""
     digest = hmac.new(secret.encode(), body + callback_url.encode(), hashlib.sha1).digest()
@@ -245,13 +252,7 @@ class WebhookManager:
         if webhook_id := state.get("webhook_id"):
             if deleted or not save:
                 self._unregister(webhook_id)
-                try:
-                    await _delete_cloudhook(self.hass, webhook_id)
-                except (
-                    HomeAssistantError,
-                    ValueError,
-                ):  # CloudNotAvailable, or no cloudhook for this id
-                    pass
+                await delete_cloudhook_quietly(self.hass, webhook_id)
             else:
                 self._retire(webhook_id)
         self.failures.pop(board_id, None)
@@ -268,7 +269,11 @@ class WebhookManager:
     def _create_failed(
         self, coordinator: TrelloBoardCoordinator, webhook_id: str, url: str, err: Exception
     ) -> None:
-        _LOGGER.debug("Creating the Trello webhook for %s failed: %s", coordinator.board_title, err)
+        _LOGGER.debug(
+            "Creating the Trello webhook for %s failed: %s",
+            coordinator.board_title,
+            reason_code(err),
+        )
         if isinstance(err, TrelloAuthError):
             self.entry.async_start_reauth(self.hass)
         self._save(coordinator.board_id, {"webhook_id": webhook_id, "callback_url": url})
@@ -311,7 +316,7 @@ class WebhookManager:
         except _API_ERRORS as err:
             if isinstance(err, TrelloAuthError):
                 self.entry.async_start_reauth(self.hass)
-            _LOGGER.debug("Could not check Trello webhook: %s", err)
+            _LOGGER.debug("Could not check Trello webhook: %s", reason_code(err))
             return None
         return bool(info.get("active")) and info.get("callbackURL") == url
 
@@ -321,7 +326,7 @@ class WebhookManager:
         except TrelloAccessError:
             return True  # already gone
         except _API_ERRORS as err:
-            _LOGGER.debug("Could not delete Trello webhook: %s", err)
+            _LOGGER.debug("Could not delete Trello webhook: %s", reason_code(err))
             return False
         return True
 
@@ -393,11 +398,15 @@ class WebhookManager:
             return web.Response(status=HTTPStatus.GONE)
         # text(), not read(): Nabu Casa delivers cloudhooks as a MockRequest without read(). Trello sends UTF-8,
         # so re-encoding gives back the exact bytes it signed.
-        body = (await request.text()).encode("utf-8")
+        try:
+            body = (await request.text()).encode("utf-8")
+        # Not UTF-8, an unknown charset, or a body that does not decompress.
+        except (ValueError, LookupError, web.HTTPException, web.RequestPayloadError):
+            return web.Response(status=HTTPStatus.BAD_REQUEST)
         expected = signature(self._secret, body, callback_url)
-        if not self._secret or not hmac.compare_digest(
-            request.headers.get("X-Trello-Webhook", ""), expected
-        ):
+        # Compared as bytes: compare_digest raises on non-ASCII text, and the header can hold anything.
+        given = request.headers.get("X-Trello-Webhook", "").encode("utf-8", "surrogatepass")
+        if not self._secret or not hmac.compare_digest(given, expected.encode()):
             self.bad_signatures += 1
             streak = self._bad_streak.get(board_id, 0) + 1
             self._bad_streak[board_id] = streak
@@ -414,7 +423,7 @@ class WebhookManager:
             self._ok(coordinator)
         try:
             action = json.loads(body)["action"]
-        except (ValueError, KeyError, TypeError):
+        except (ValueError, KeyError, TypeError, RecursionError):
             return web.Response(status=HTTPStatus.BAD_REQUEST)
         if not isinstance(action, dict):
             return web.Response(status=HTTPStatus.BAD_REQUEST)

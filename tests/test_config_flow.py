@@ -176,3 +176,22 @@ async def test_board_configured_on_other_account_not_offered(
     schema = result["data_schema"].schema
     key = next(k for k in schema if k == "boards")
     assert [o["value"] for o in schema[key].config["options"]] == ["b2"]
+
+
+async def test_reauth_keeps_webhook_state(hass, hass_client_no_auth, mock_trello, no_setup):
+    """Losing the stored Trello webhook ids would leave webhooks nobody can delete."""
+    entry = make_entry(hass)
+    webhooks = {"b1": {"webhook_id": "hid", "trello_webhook_id": "w1", "callback_url": "https://x"}}
+    hass.config_entries.async_update_entry(
+        entry, data={**entry.data, "webhooks": webhooks, "retired_webhooks": ["old"]}
+    )
+    result = await entry.start_reauth_flow(hass)
+    result = await hass.config_entries.flow.async_configure(result["flow_id"], {})
+    mock_trello.get(ME_URL, payload=ME)
+    result = await _authorize(
+        hass, hass_client_no_auth, mock_trello, result, access_token="reauth-access"
+    )
+    assert result["reason"] == "reauth_successful"
+    assert entry.data["token"]["access_token"] == "reauth-access"
+    assert entry.data.get("webhooks") == webhooks
+    assert entry.data.get("retired_webhooks") == ["old"]

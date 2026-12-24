@@ -8,6 +8,7 @@ from collections.abc import Iterable, Mapping
 from .api import TrelloBoard, TrelloCard
 
 _CARD_URL = re.compile(r"trello\.com/c/([A-Za-z0-9]+)")
+_CARD_ID = re.compile(r"[A-Za-z0-9]+")
 
 
 class ResolveError(Exception):
@@ -24,7 +25,7 @@ def parse_card_ref(value: str) -> str:
     text = (value or "").strip()
     if match := _CARD_URL.search(text):
         return match.group(1)
-    if not text:
+    if not _CARD_ID.fullmatch(text):  # it becomes a URL path segment
         raise ResolveError("card_not_found", card=value)
     return text
 

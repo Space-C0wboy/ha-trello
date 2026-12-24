@@ -22,10 +22,10 @@ from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.typing import ConfigType
 
 from .api import TrelloAccessError, TrelloClient
-from .const import CONF_BOARD_ID, CONF_WEBHOOKS, DOMAIN, SUBENTRY_BOARD
+from .const import CONF_BOARD_ID, CONF_RETIRED_WEBHOOKS, CONF_WEBHOOKS, DOMAIN, SUBENTRY_BOARD
 from .coordinator import TrelloBoardCoordinator, TrelloConfigEntry, TrelloRuntimeData
 from .services import async_setup_services
-from .webhooks import WebhookManager
+from .webhooks import WebhookManager, delete_cloudhook_quietly
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -126,6 +126,8 @@ async def async_unload_entry(hass: HomeAssistant, entry: TrelloConfigEntry) -> b
 
 async def async_remove_entry(hass: HomeAssistant, entry: TrelloConfigEntry) -> None:
     """Account removed from HA: delete its Trello webhooks and cloudhooks (best effort)."""
+    for webhook_id in entry.data.get(CONF_RETIRED_WEBHOOKS) or []:
+        await delete_cloudhook_quietly(hass, webhook_id)  # nothing is left to answer 410 for it
     states = entry.data.get(CONF_WEBHOOKS) or {}
     if not states:
         return
