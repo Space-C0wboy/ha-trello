@@ -577,18 +577,25 @@ async def test_unloaded_manager_does_nothing(hass, webhook_entry, mock_trello):
     assert dict(webhook_entry.data["webhooks"]) == state
 
 
+@pytest.mark.parametrize("reloaded", [False, True])
 @pytest.mark.parametrize(
     ("create_fails", "delete_fails"), [(True, False), (False, False), (False, True)]
 )
-async def test_unload_during_webhook_creation(hass, webhook_entry, create_fails, delete_fails):
-    """No feed poller after a late failure; a late success is deleted, or saved if that fails."""
+async def test_unload_during_webhook_creation(
+    hass, webhook_entry, create_fails, delete_fails, reloaded
+):
+    """No feed poller after a late result; its ids are kept unless a newer manager saved its own."""
     manager = webhook_entry.runtime_data.webhooks
     coordinator = _coordinator(webhook_entry)
     manager._save("b1", None)
+    urls = []
 
-    async def create(*_args):
+    async def create(url, *_args):
+        urls.append(url)
         manager.async_unload()
         coordinator.async_stop_feed()  # the other unload callback
+        if reloaded:
+            manager._save("b1", {"webhook_id": "newer"})
         if create_fails:
             raise HomeAssistantError("late")
         return {"id": "w9"}
@@ -601,8 +608,12 @@ async def test_unload_during_webhook_creation(hass, webhook_entry, create_fails,
         await manager.async_ensure(coordinator)
 
     assert coordinator._feed_unsub is None
-    saved = webhook_entry.data["webhooks"].get("b1", {}).get("trello_webhook_id")
-    assert saved == ("w9" if delete_fails else None)
+    saved = webhook_entry.data["webhooks"]["b1"]
+    if reloaded:
+        assert saved == {"webhook_id": "newer"}
+    else:
+        assert urls[0].endswith(saved["webhook_id"])
+        assert saved.get("trello_webhook_id") == ("w9" if delete_fails else None)
     assert delete.await_count == (0 if create_fails else 1)
 
 

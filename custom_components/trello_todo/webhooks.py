@@ -119,6 +119,14 @@ class WebhookManager:
             self.entry, data={**self.entry.data, CONF_WEBHOOKS: states}
         )
 
+    def _save_late(self, board_id: str, before: dict[str, Any], state: dict[str, Any]) -> None:
+        """Save after an unload, unless the account is gone or a newer manager changed the board's state."""
+        if (
+            self.hass.config_entries.async_get_entry(self.entry.entry_id)
+            and self._states().get(board_id, {}) == before
+        ):
+            self._save(board_id, state)
+
     def _retire(self, webhook_id: str, *, persist: bool = True) -> None:
         """A Trello webhook may still deliver to this id: answer 410 so Trello deletes it.
 
@@ -193,7 +201,7 @@ class WebhookManager:
         if board_id in self._signature_broken:
             self._fail(coordinator, "signature_mismatch")
             return
-        state = self._states().get(board_id, {})
+        state = before = self._states().get(board_id, {})
         webhook_id = state.get("webhook_id") or webhook.async_generate_id()
         self._register(webhook_id, board_id)
         trello_id = state.get("trello_webhook_id")
@@ -240,16 +248,17 @@ class WebhookManager:
             try:
                 created = await self._create(coordinator, url)
             except _API_ERRORS as err:
-                self._create_failed(coordinator, webhook_id, url, err)
+                self._create_failed(coordinator, webhook_id, url, err, before)
                 return
         except _API_ERRORS as err:
-            self._create_failed(coordinator, webhook_id, url, err)
+            self._create_failed(coordinator, webhook_id, url, err, before)
             return
         state = {"webhook_id": webhook_id, "trello_webhook_id": created["id"], "callback_url": url}
         if self._closed:
             # Unloaded mid-request: delete it, or keep its id for the next setup if Trello refuses.
-            if not await self._delete_quietly(created["id"]):
-                self._save(board_id, state)
+            if await self._delete_quietly(created["id"]):
+                state = {"webhook_id": webhook_id, "callback_url": url}
+            self._save_late(board_id, before, state)
             return
         self._save(board_id, state)
         self._ok(coordinator)
@@ -278,9 +287,17 @@ class WebhookManager:
 
     @callback
     def _create_failed(
-        self, coordinator: TrelloBoardCoordinator, webhook_id: str, url: str, err: Exception
+        self,
+        coordinator: TrelloBoardCoordinator,
+        webhook_id: str,
+        url: str,
+        err: Exception,
+        before: dict[str, Any],
     ) -> None:
+        state = {"webhook_id": webhook_id, "callback_url": url}
         if self._closed:  # set_mode would restart the feed poller of an unloaded coordinator
+            # Trello may have created it anyway: keep the id, so the next setup finds and retires it.
+            self._save_late(coordinator.board_id, before, state)
             return
         _LOGGER.debug(
             "Creating the Trello webhook for %s failed: %s",
@@ -289,7 +306,7 @@ class WebhookManager:
         )
         if isinstance(err, TrelloAuthError):
             self.entry.async_start_reauth(self.hass)
-        self._save(coordinator.board_id, {"webhook_id": webhook_id, "callback_url": url})
+        self._save(coordinator.board_id, state)
         self._fail(coordinator, reason_code(err))
 
     async def _callback_url(self, webhook_id: str) -> tuple[str | None, str]:
