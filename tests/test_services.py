@@ -277,6 +277,14 @@ async def test_set_due_needs_something(hass, loaded):
     assert info.value.translation_key == "due_required"
 
 
+@pytest.mark.parametrize("due", ["2026-02-30", "2026-02-30 09:15", "2026-10-20 25:00"])
+async def test_set_due_invalid(hass, loaded, due):
+    data = {"entity_id": "todo.alex", "card_name": "Pay invoice", "due": due}
+    with pytest.raises(ServiceValidationError) as info:
+        await _call(hass, "set_due", data)
+    assert info.value.translation_key == "invalid_due"
+
+
 async def test_response_only_when_asked(hass, loaded, mock_trello):
     _card_get(mock_trello)
     mock_trello.put(card_url("c1"), payload=card("c1", "Buy stamps", "l_alex", 1))

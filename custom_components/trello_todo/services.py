@@ -284,7 +284,11 @@ def _due(value: Any) -> str | None:
         text = str(value).strip()
         if len(text) == 10 and (day := dt_util.parse_date(text)) is not None:
             return due_to_trello(day)
-        if (parsed := dt_util.parse_datetime(text)) is None:
+        try:
+            parsed = dt_util.parse_datetime(text)
+        except ValueError:  # well formed, but no such date: "2026-02-30 09:15"
+            parsed = None
+        if parsed is None:
             raise ResolveError("invalid_due", value=text)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt_util.get_default_time_zone())
