@@ -245,12 +245,13 @@ class WebhookManager:
         except _API_ERRORS as err:
             self._create_failed(coordinator, webhook_id, url, err)
             return
+        state = {"webhook_id": webhook_id, "trello_webhook_id": created["id"], "callback_url": url}
         if self._closed:
+            # Unloaded mid-request: delete it, or keep its id for the next setup if Trello refuses.
+            if not await self._delete_quietly(created["id"]):
+                self._save(board_id, state)
             return
-        self._save(
-            board_id,
-            {"webhook_id": webhook_id, "trello_webhook_id": created["id"], "callback_url": url},
-        )
+        self._save(board_id, state)
         self._ok(coordinator)
 
     async def async_remove_board(self, board_id: str, *, save: bool = True) -> None:
@@ -279,6 +280,8 @@ class WebhookManager:
     def _create_failed(
         self, coordinator: TrelloBoardCoordinator, webhook_id: str, url: str, err: Exception
     ) -> None:
+        if self._closed:  # set_mode would restart the feed poller of an unloaded coordinator
+            return
         _LOGGER.debug(
             "Creating the Trello webhook for %s failed: %s",
             coordinator.board_title,

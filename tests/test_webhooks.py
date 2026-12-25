@@ -577,6 +577,35 @@ async def test_unloaded_manager_does_nothing(hass, webhook_entry, mock_trello):
     assert dict(webhook_entry.data["webhooks"]) == state
 
 
+@pytest.mark.parametrize(
+    ("create_fails", "delete_fails"), [(True, False), (False, False), (False, True)]
+)
+async def test_unload_during_webhook_creation(hass, webhook_entry, create_fails, delete_fails):
+    """No feed poller after a late failure; a late success is deleted, or saved if that fails."""
+    manager = webhook_entry.runtime_data.webhooks
+    coordinator = _coordinator(webhook_entry)
+    manager._save("b1", None)
+
+    async def create(*_args):
+        manager.async_unload()
+        coordinator.async_stop_feed()  # the other unload callback
+        if create_fails:
+            raise HomeAssistantError("late")
+        return {"id": "w9"}
+
+    delete = AsyncMock(side_effect=HomeAssistantError("down") if delete_fails else None)
+    with (
+        patch.object(manager.client, "create_webhook", create),
+        patch.object(manager.client, "delete_webhook", delete),
+    ):
+        await manager.async_ensure(coordinator)
+
+    assert coordinator._feed_unsub is None
+    saved = webhook_entry.data["webhooks"].get("b1", {}).get("trello_webhook_id")
+    assert saved == ("w9" if delete_fails else None)
+    assert delete.await_count == (0 if create_fails else 1)
+
+
 async def test_failure_reason_is_a_code(hass, setup_credentials, mock_trello, external_url, caplog):
     """I4: Trello's error text (which can quote the callback URL) never reaches logs or diagnostics."""
     entry = make_entry(hass)
