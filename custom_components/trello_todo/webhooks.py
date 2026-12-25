@@ -73,7 +73,8 @@ async def _delete_cloudhook(hass: HomeAssistant, webhook_id: str) -> None:
 async def delete_cloudhook_quietly(hass: HomeAssistant, webhook_id: str) -> None:
     try:
         await _delete_cloudhook(hass, webhook_id)
-    except (HomeAssistantError, ValueError):  # CloudNotAvailable, or no cloudhook for this id
+    # CloudNotAvailable or a dropped cloud connection (ClientError), or no cloudhook for this id
+    except (ClientError, HomeAssistantError, ValueError):
         pass
 
 
@@ -117,6 +118,14 @@ class WebhookManager:
         self.hass.config_entries.async_update_entry(
             self.entry, data={**self.entry.data, CONF_WEBHOOKS: states}
         )
+
+    def _save_late(self, board_id: str, before: dict[str, Any], state: dict[str, Any]) -> None:
+        """Save after an unload, unless the account is gone or a newer manager changed the board's state."""
+        if (
+            self.hass.config_entries.async_get_entry(self.entry.entry_id)
+            and self._states().get(board_id, {}) == before
+        ):
+            self._save(board_id, state)
 
     def _retire(self, webhook_id: str, *, persist: bool = True) -> None:
         """A Trello webhook may still deliver to this id: answer 410 so Trello deletes it.
@@ -164,6 +173,9 @@ class WebhookManager:
     async def _async_check_all(self) -> None:
         for coordinator in list(self._boards.values()):
             await self.async_ensure(coordinator)
+            if coordinator.mode == MODE_WEBHOOK:
+                # Trello gives up on a delivery after three retries: pick up what it could not deliver.
+                await coordinator.async_poll_feed()
 
     @callback
     def async_unload(self) -> None:
@@ -189,22 +201,23 @@ class WebhookManager:
         if board_id in self._signature_broken:
             self._fail(coordinator, "signature_mismatch")
             return
-        state = self._states().get(board_id, {})
+        state = before = self._states().get(board_id, {})
         webhook_id = state.get("webhook_id") or webhook.async_generate_id()
         self._register(webhook_id, board_id)
         trello_id = state.get("trello_webhook_id")
         stored_url = state.get("callback_url")
         if trello_id and stored_url:
             # Reuse the stored URL: Trello only checks it at creation, and at boot Nabu Casa is not connected yet.
-            healthy = await self._healthy(trello_id, stored_url)
+            healthy = self._url_current(webhook_id, stored_url) and await self._healthy(
+                trello_id, stored_url
+            )
             if self._closed:
                 return
             if healthy is not False:  # healthy, or a Trello/network blip: keep the webhook
                 self._ok(coordinator)
                 return
-            await self._delete_quietly(
-                trello_id
-            )  # if this fails, creating again hits "already exists" below
+            if await self._delete_quietly(trello_id):
+                trello_id = None
         url, reason = await self._callback_url(webhook_id)
         if self._closed:
             return
@@ -212,6 +225,11 @@ class WebhookManager:
             if not trello_id:
                 self._save(board_id, {"webhook_id": webhook_id})
             self._fail(coordinator, reason)
+            return
+        if trello_id and url != stored_url:
+            # The old webhook could not be deleted: keep its id and retry at the next check, or it is orphaned.
+            # With an unchanged URL, creating again hits "already exists" and retires it.
+            self._fail(coordinator, "old_webhook_not_deleted")
             return
         try:
             created = await self._create(coordinator, url)
@@ -230,17 +248,19 @@ class WebhookManager:
             try:
                 created = await self._create(coordinator, url)
             except _API_ERRORS as err:
-                self._create_failed(coordinator, webhook_id, url, err)
+                self._create_failed(coordinator, webhook_id, url, err, before)
                 return
         except _API_ERRORS as err:
-            self._create_failed(coordinator, webhook_id, url, err)
+            self._create_failed(coordinator, webhook_id, url, err, before)
             return
+        state = {"webhook_id": webhook_id, "trello_webhook_id": created["id"], "callback_url": url}
         if self._closed:
+            # Unloaded mid-request: delete it, or keep its id for the next setup if Trello refuses.
+            if await self._delete_quietly(created["id"]):
+                state = {"webhook_id": webhook_id, "callback_url": url}
+            self._save_late(board_id, before, state)
             return
-        self._save(
-            board_id,
-            {"webhook_id": webhook_id, "trello_webhook_id": created["id"], "callback_url": url},
-        )
+        self._save(board_id, state)
         self._ok(coordinator)
 
     async def async_remove_board(self, board_id: str, *, save: bool = True) -> None:
@@ -267,8 +287,18 @@ class WebhookManager:
 
     @callback
     def _create_failed(
-        self, coordinator: TrelloBoardCoordinator, webhook_id: str, url: str, err: Exception
+        self,
+        coordinator: TrelloBoardCoordinator,
+        webhook_id: str,
+        url: str,
+        err: Exception,
+        before: dict[str, Any],
     ) -> None:
+        state = {"webhook_id": webhook_id, "callback_url": url}
+        if self._closed:  # set_mode would restart the feed poller of an unloaded coordinator
+            # Trello may have created it anyway: keep the id, so the next setup finds and retires it.
+            self._save_late(coordinator.board_id, before, state)
+            return
         _LOGGER.debug(
             "Creating the Trello webhook for %s failed: %s",
             coordinator.board_title,
@@ -276,7 +306,7 @@ class WebhookManager:
         )
         if isinstance(err, TrelloAuthError):
             self.entry.async_start_reauth(self.hass)
-        self._save(coordinator.board_id, {"webhook_id": webhook_id, "callback_url": url})
+        self._save(coordinator.board_id, state)
         self._fail(coordinator, reason_code(err))
 
     async def _callback_url(self, webhook_id: str) -> tuple[str | None, str]:
@@ -295,6 +325,10 @@ class WebhookManager:
                 HomeAssistantError
             ):  # CloudNotConnected right after boot: retry at the next health check
                 return None, "cloud_not_connected"
+        url = self._external_url(webhook_id)
+        return url, "" if url else "no_public_url"
+
+    def _external_url(self, webhook_id: str) -> str | None:
         try:
             base = get_url(
                 self.hass,
@@ -304,8 +338,14 @@ class WebhookManager:
                 prefer_external=True,
             )
         except NoURLAvailableError:
-            return None, "no_public_url"
-        return f"{base}{webhook.async_generate_path(webhook_id)}", ""
+            return None
+        return f"{base}{webhook.async_generate_path(webhook_id)}"
+
+    def _url_current(self, webhook_id: str, url: str) -> bool:
+        """Does the stored callback URL still lead here? Trello keeps a dead one active for 30 days or more."""
+        if url.endswith(webhook.async_generate_path(webhook_id)):
+            return url == self._external_url(webhook_id)
+        return _cloud_active(self.hass)  # a cloudhook: it lives as long as the subscription
 
     async def _healthy(self, trello_id: str, url: str) -> bool | None:
         """True/False when Trello answered; None when it could not be checked (rate limit, 5xx, network)."""
@@ -318,7 +358,13 @@ class WebhookManager:
                 self.entry.async_start_reauth(self.hass)
             _LOGGER.debug("Could not check Trello webhook: %s", reason_code(err))
             return None
-        return bool(info.get("active")) and info.get("callbackURL") == url
+        # Trello resets consecutiveFailures on a success, so above 0 its last delivery failed. Creating the
+        # webhook again makes Trello test the URL.
+        return (
+            bool(info.get("active"))
+            and info.get("callbackURL") == url
+            and not info.get("consecutiveFailures")
+        )
 
     async def _delete_quietly(self, trello_id: str) -> bool:
         try:

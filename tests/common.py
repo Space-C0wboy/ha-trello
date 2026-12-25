@@ -161,12 +161,12 @@ def board_subentry(
 
 
 def make_entry(
-    hass, *subentries: ConfigSubentryData, expires_at: float | None = None
+    hass, *subentries: ConfigSubentryData, expires_at: float | None = None, user_id: str = "m1"
 ) -> MockConfigEntry:
     """An account entry. Defaults to one board sub-entry for Household."""
     entry = MockConfigEntry(
         domain="trello_todo",
-        unique_id="m1",
+        unique_id=user_id,
         title="Sam",
         data={
             "auth_implementation": "trello_todo",

@@ -91,6 +91,7 @@ class TrelloBoardCoordinator(DataUpdateCoordinator[TrelloBoard]):
         self.mode = MODE_FEED
         self.processor = ActivityProcessor(self._activity_context, self.async_request_refresh)
         self._feed_unsub: CALLBACK_TYPE | None = None
+        self._feed_newest: str | None = None  # newest action id the feed itself has returned
 
     @property
     def device_info(self) -> DeviceInfo:
@@ -118,15 +119,20 @@ class TrelloBoardCoordinator(DataUpdateCoordinator[TrelloBoard]):
         )
 
     async def async_poll_feed(self, _now: datetime | None = None) -> None:
-        """Fetch new board activity: feed mode every minute, and once at startup for the baseline."""
+        """Fetch new board activity: every minute in feed mode, every 15 minutes in webhook mode, and once
+        at startup for the baseline."""
+        baselined = self.processor.baselined  # a webhook delivery can set it during the request
+        # Continue from the feed's own position: a webhook delivery can be newer than one that got lost.
+        # None after an empty baseline reads everything: it is all new, and the processor drops duplicates.
+        since = self._feed_newest or self.processor.start_id
         try:
-            actions = await self.client.get_actions(
-                self.board_id, self.processor.newest_id, ACTION_TYPES
-            )
+            actions = await self.client.get_actions(self.board_id, since, ACTION_TYPES)
         except (TrelloError, ClientError, HomeAssistantError) as err:
             _LOGGER.debug("Trello activity feed for %s failed: %s", self.board_title, err)
             return
-        if not self.processor.baselined:
+        if actions:
+            self._feed_newest = actions[0]["id"]  # newest first
+        if not baselined:
             self.processor.set_baseline(actions)
         else:
             await self.processor.async_process(actions)

@@ -241,6 +241,7 @@ async def test_board_labels_and_usernames(client, mock_trello):
     assert result.member_usernames == {"m1": "sam", "m2": "alex"}
     (req,) = calls(mock_trello, "GET", f"{API}/boards/b1")
     assert req.kwargs["params"]["member_fields"] == "fullName,initials,username"
+    assert req.kwargs["params"]["labels_limit"] == "1000"  # the default is 50
 
 
 async def test_error_status(client, mock_trello):
