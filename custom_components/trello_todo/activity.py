@@ -179,8 +179,8 @@ class ActivityProcessor:
         self._seen: deque[str] = deque()
         self._seen_set: set[str] = set()
         self._listeners: list[Callable[[str, dict[str, Any]], None]] = []
-        self._newest_date = ""
-        self.newest_id: str | None = None
+        # First delivery that came before any baseline: history starts right before it.
+        self.start_id: str | None = None
         self.baselined = False
 
     def add_listener(self, listener: Callable[[str, dict[str, Any]], None]) -> Callable[[], None]:
@@ -196,25 +196,22 @@ class ActivityProcessor:
         self._seen_set.add(action_id)
         if len(self._seen) > self.MEMORY:
             self._seen_set.discard(self._seen.popleft())
-        date = action.get("date") or ""
-        if date >= self._newest_date:
-            self._newest_date = date
-            self.newest_id = action_id
         return True
 
     def set_baseline(self, actions: list[dict[str, Any]]) -> None:
         """Mark existing activity as seen without firing anything: no replay after a restart."""
         for action in actions:
             self._remember(action)
+        self.start_id = None
         self.baselined = True
 
     async def async_process(self, actions: list[dict[str, Any]]) -> None:
-        self.baselined = (
-            True  # live activity is a starting point too: a later feed poll continues from it
-        )
         new = [a for a in sorted(actions, key=lambda a: a.get("date") or "") if self._remember(a)]
         if not new:
             return
+        if not self.baselined:  # live activity is a starting point too: feed polls continue from it
+            self.start_id = new[0]["id"]
+            self.baselined = True
         context = self._context()
         for action in new:
             if mapped := map_action(action, context):

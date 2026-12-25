@@ -312,6 +312,25 @@ async def test_changed_external_url_recreates_the_webhook(hass, webhook_entry, m
     assert state["callback_url"] == f"https://new.example.org/api/webhook/{state['webhook_id']}"
 
 
+async def test_changed_url_keeps_the_old_webhook_id_until_it_is_deleted(
+    hass, webhook_entry, mock_trello
+):
+    """Creating w3 while w1 can not be deleted would leave w1 at Trello with nothing to delete it."""
+    before = webhook_entry.data["webhooks"]["b1"]
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", status=500)
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", payload={})
+    mock_trello.post(CREATE_URL, payload={"id": "w3", "active": True})
+    await hass.config.async_update(external_url="https://new.example.org")
+    manager = webhook_entry.runtime_data.webhooks
+    await manager.async_ensure(_coordinator(webhook_entry))
+    assert webhook_entry.data["webhooks"]["b1"] == before
+    assert _coordinator(webhook_entry).mode == MODE_FEED
+    assert manager.failures == {"b1": "old_webhook_not_deleted"}
+    await manager.async_ensure(_coordinator(webhook_entry))
+    assert webhook_entry.data["webhooks"]["b1"]["trello_webhook_id"] == "w3"
+    assert _coordinator(webhook_entry).mode == MODE_WEBHOOK
+
+
 async def test_lost_public_url_falls_back_to_feed(hass, webhook_entry, mock_trello):
     old = webhook_entry.data["webhooks"]["b1"]["callback_url"]
     mock_trello.get(

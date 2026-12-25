@@ -207,7 +207,6 @@ class WebhookManager:
             if healthy is not False:  # healthy, or a Trello/network blip: keep the webhook
                 self._ok(coordinator)
                 return
-            # If this fails, creating again hits "already exists" below.
             if await self._delete_quietly(trello_id):
                 trello_id = None
         url, reason = await self._callback_url(webhook_id)
@@ -217,6 +216,11 @@ class WebhookManager:
             if not trello_id:
                 self._save(board_id, {"webhook_id": webhook_id})
             self._fail(coordinator, reason)
+            return
+        if trello_id and url != stored_url:
+            # The old webhook could not be deleted: keep its id and retry at the next check, or it is orphaned.
+            # With an unchanged URL, creating again hits "already exists" and retires it.
+            self._fail(coordinator, "old_webhook_not_deleted")
             return
         try:
             created = await self._create(coordinator, url)

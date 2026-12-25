@@ -304,7 +304,6 @@ async def test_baseline_fires_nothing():
     proc, refresh, fired = _processor()
     proc.set_baseline([_comment("a1", "2026-10-13T12:00:01Z")])
     assert proc.baselined is True
-    assert proc.newest_id == "a1"
     await proc.async_process([_comment("a1", "2026-10-13T12:00:01Z")])
     assert fired == []
     refresh.assert_not_awaited()
@@ -317,12 +316,13 @@ async def test_unmapped_actions_still_refresh():
     refresh.assert_awaited_once()
 
 
-async def test_newest_id_tracks_latest_date():
+async def test_start_id_is_the_first_delivery_before_a_baseline():
     proc, _, _ = _processor()
-    await proc.async_process(
-        [_comment("a2", "2026-10-13T12:00:02Z"), _comment("a1", "2026-10-13T12:00:01Z")]
-    )
-    assert proc.newest_id == "a2"
+    await proc.async_process([{"type": "commentCard"}])  # no id: not a starting point
+    assert proc.baselined is False
+    await proc.async_process([_comment("a1", "2026-10-13T12:00:01Z")])
+    await proc.async_process([_comment("a2", "2026-10-13T12:00:02Z")])
+    assert (proc.baselined, proc.start_id) == (True, "a1")
 
 
 async def test_memory_is_bounded():

@@ -374,7 +374,7 @@ Each board runs in one of two modes, shown in the event entity's `source` attrib
 
 - **Changes made in Home Assistant** show immediately, in both modes.
 - **Events from before a restart** are not replayed.
-- **Webhook health** is checked every 15 minutes. If deliveries fail or your public URL changed, the webhook is recreated, and the board uses the feed until it works.
+- **Webhook health** is checked every 15 minutes. If deliveries fail or your public URL changed, the webhook is recreated. The board uses the feed until Trello accepts the new webhook. Trello only tests the URL at that point: if it passes the test but real deliveries keep failing, the board stays in `webhook` mode and its events come from the 15-minute check below.
 - **Missed deliveries:** each health check also reads the activity feed, so an event that Trello could not deliver still fires, up to about 15 minutes late.
 - **Rate limits:** if Trello rate-limits a request, that board backs off and retries.
 

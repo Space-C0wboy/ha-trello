@@ -123,7 +123,8 @@ class TrelloBoardCoordinator(DataUpdateCoordinator[TrelloBoard]):
         at startup for the baseline."""
         baselined = self.processor.baselined  # a webhook delivery can set it during the request
         # Continue from the feed's own position: a webhook delivery can be newer than one that got lost.
-        since = self._feed_newest or self.processor.newest_id
+        # None after an empty baseline reads everything: it is all new, and the processor drops duplicates.
+        since = self._feed_newest or self.processor.start_id
         try:
             actions = await self.client.get_actions(self.board_id, since, ACTION_TYPES)
         except (TrelloError, ClientError, HomeAssistantError) as err:
