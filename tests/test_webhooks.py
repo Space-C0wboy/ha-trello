@@ -17,6 +17,7 @@ from custom_components.trello_todo.const import MODE_FEED, MODE_WEBHOOK
 from custom_components.trello_todo.webhooks import WebhookManager, signature
 
 from .common import (
+    API,
     BOARD_URL,
     CLIENT_SECRET,
     TOKEN_URL,
@@ -272,6 +273,127 @@ async def test_health_check_recreates(hass, webhook_entry, mock_trello):
     async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
     await hass.async_block_till_done()
     assert webhook_entry.data["webhooks"]["b1"]["trello_webhook_id"] == "w3"
+
+
+@pytest.mark.parametrize("consecutive_failures", [0, 3])
+async def test_failing_deliveries_recreate_the_webhook(
+    hass, webhook_entry, mock_trello, consecutive_failures
+):
+    """Trello keeps a failing webhook active for 30 days or more, so `active` alone proves nothing."""
+    url = webhook_entry.data["webhooks"]["b1"]["callback_url"]
+    mock_trello.get(
+        f"{WEBHOOKS_URL}/w1",
+        payload={
+            "id": "w1",
+            "active": True,
+            "callbackURL": url,
+            "consecutiveFailures": consecutive_failures,
+        },
+    )
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", payload={})
+    mock_trello.post(CREATE_URL, payload={"id": "w3", "active": True})
+    await webhook_entry.runtime_data.webhooks.async_ensure(_coordinator(webhook_entry))
+    expected = "w3" if consecutive_failures else "w1"
+    assert webhook_entry.data["webhooks"]["b1"]["trello_webhook_id"] == expected
+    assert _coordinator(webhook_entry).mode == MODE_WEBHOOK
+
+
+async def test_changed_external_url_recreates_the_webhook(hass, webhook_entry, mock_trello):
+    old = webhook_entry.data["webhooks"]["b1"]["callback_url"]
+    mock_trello.get(
+        f"{WEBHOOKS_URL}/w1", payload={"id": "w1", "active": True, "callbackURL": old}, repeat=True
+    )
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", payload={})
+    mock_trello.post(CREATE_URL, payload={"id": "w3", "active": True})
+    await hass.config.async_update(external_url="https://new.example.org")
+    await webhook_entry.runtime_data.webhooks.async_ensure(_coordinator(webhook_entry))
+    state = webhook_entry.data["webhooks"]["b1"]
+    assert state["trello_webhook_id"] == "w3"
+    assert state["callback_url"] == f"https://new.example.org/api/webhook/{state['webhook_id']}"
+
+
+async def test_lost_public_url_falls_back_to_feed(hass, webhook_entry, mock_trello):
+    old = webhook_entry.data["webhooks"]["b1"]["callback_url"]
+    mock_trello.get(
+        f"{WEBHOOKS_URL}/w1", payload={"id": "w1", "active": True, "callbackURL": old}, repeat=True
+    )
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", payload={})
+    await hass.config.async_update(external_url=None)
+    manager = webhook_entry.runtime_data.webhooks
+    for _ in range(2):  # the second check finds nothing left to delete
+        await manager.async_ensure(_coordinator(webhook_entry))
+    assert len(calls(mock_trello, "DELETE", f"{WEBHOOKS_URL}/w1")) == 1
+    assert _coordinator(webhook_entry).mode == MODE_FEED
+    assert manager.failures == {"b1": "no_public_url"}
+
+
+async def test_lapsed_cloud_subscription_drops_the_cloudhook(
+    hass, setup_credentials, mock_trello, external_url
+):
+    entry = make_entry(hass)
+    url = "https://hooks.nabu.casa/stored"
+    _store(hass, entry, url)
+    mock_trello.get(
+        f"{WEBHOOKS_URL}/w1", payload={"id": "w1", "active": True, "callbackURL": url}, repeat=True
+    )
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", payload={})
+    mock_trello.post(CREATE_URL, payload={"id": "w3", "active": True})
+    await _setup(hass, entry, mock_trello)
+    assert entry.data["webhooks"]["b1"] == {
+        "webhook_id": "hid",
+        "trello_webhook_id": "w3",
+        "callback_url": f"{EXTERNAL}/api/webhook/hid",
+    }
+
+
+async def test_health_check_fires_events_trello_could_not_deliver(hass, webhook_entry, mock_trello):
+    """a1 was lost and the later a2 arrived: the check fires a1, and a2 only once."""
+    url = webhook_entry.data["webhooks"]["b1"]["callback_url"]
+    coordinator = _coordinator(webhook_entry)
+    coordinator._feed_newest = "a0"
+    lost = action("a1", "commentCard", card=CARD, list=ALEX_LIST, text="lost")
+    delivered = action(
+        "a2",
+        "commentCard",
+        card=CARD,
+        list=ALEX_LIST,
+        text="delivered",
+        date="2026-10-13T12:05:00.000Z",
+    )
+    fired = []
+    coordinator.processor.add_listener(lambda _type, attrs: fired.append(attrs["comment"]))
+    await coordinator.processor.async_process([delivered])
+    mock_trello.clear()
+    mock_trello.get(BOARD_URL, payload=board(), repeat=True)
+    mock_trello.get(
+        f"{WEBHOOKS_URL}/w1", payload={"id": "w1", "active": True, "callbackURL": url}, repeat=True
+    )
+    mock_trello.get(actions_url("b1"), payload=[delivered, lost], repeat=True)
+    async_fire_time_changed(hass, dt_util.utcnow() + timedelta(minutes=16))
+    await hass.async_block_till_done(wait_background_tasks=True)
+    assert fired == ["delivered", "lost"]
+    since = calls(mock_trello, "GET", f"{API}/boards/b1/actions")[-1].kwargs["params"]["since"]
+    assert since == "a0"
+    assert coordinator.mode == MODE_WEBHOOK
+    assert coordinator._feed_newest == "a2"
+
+
+async def test_webhook_during_the_first_feed_read_does_not_replay_history(hass, webhook_entry):
+    """The startup baseline failed, and a delivery arrives while the health check reads the feed."""
+    coordinator = _coordinator(webhook_entry)
+    coordinator.processor.baselined = False
+    fired = []
+    coordinator.processor.add_listener(lambda _type, attrs: fired.append(attrs["comment"]))
+    old = action("a1", "commentCard", card=CARD, list=ALEX_LIST, text="old")
+    live = action("a2", "commentCard", card=CARD, list=ALEX_LIST, text="live")
+
+    async def get_actions(*_args):
+        await coordinator.processor.async_process([live])
+        return [live, old]
+
+    with patch.object(coordinator.client, "get_actions", get_actions):
+        await coordinator.async_poll_feed()
+    assert fired == ["live"]
 
 
 def test_signature_matches_trello_scheme():

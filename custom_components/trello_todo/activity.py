@@ -168,7 +168,8 @@ class ActivityProcessor:
     """One per board: drops duplicate actions (webhook and feed overlap), fires events oldest first,
     and asks for one board refresh per batch that contained anything new."""
 
-    MEMORY = 200
+    # Must outlast 15 minutes of webhook deliveries: the feed check then returns them all again.
+    MEMORY = 2000
 
     def __init__(
         self, context: Callable[[], ActionContext], refresh: Callable[[], Awaitable[None]]

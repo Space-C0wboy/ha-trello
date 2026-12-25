@@ -164,6 +164,9 @@ class WebhookManager:
     async def _async_check_all(self) -> None:
         for coordinator in list(self._boards.values()):
             await self.async_ensure(coordinator)
+            if coordinator.mode == MODE_WEBHOOK:
+                # Trello gives up on a delivery after three retries: pick up what it could not deliver.
+                await coordinator.async_poll_feed()
 
     @callback
     def async_unload(self) -> None:
@@ -196,15 +199,17 @@ class WebhookManager:
         stored_url = state.get("callback_url")
         if trello_id and stored_url:
             # Reuse the stored URL: Trello only checks it at creation, and at boot Nabu Casa is not connected yet.
-            healthy = await self._healthy(trello_id, stored_url)
+            healthy = self._url_current(webhook_id, stored_url) and await self._healthy(
+                trello_id, stored_url
+            )
             if self._closed:
                 return
             if healthy is not False:  # healthy, or a Trello/network blip: keep the webhook
                 self._ok(coordinator)
                 return
-            await self._delete_quietly(
-                trello_id
-            )  # if this fails, creating again hits "already exists" below
+            # If this fails, creating again hits "already exists" below.
+            if await self._delete_quietly(trello_id):
+                trello_id = None
         url, reason = await self._callback_url(webhook_id)
         if self._closed:
             return
@@ -295,6 +300,10 @@ class WebhookManager:
                 HomeAssistantError
             ):  # CloudNotConnected right after boot: retry at the next health check
                 return None, "cloud_not_connected"
+        url = self._external_url(webhook_id)
+        return url, "" if url else "no_public_url"
+
+    def _external_url(self, webhook_id: str) -> str | None:
         try:
             base = get_url(
                 self.hass,
@@ -304,8 +313,14 @@ class WebhookManager:
                 prefer_external=True,
             )
         except NoURLAvailableError:
-            return None, "no_public_url"
-        return f"{base}{webhook.async_generate_path(webhook_id)}", ""
+            return None
+        return f"{base}{webhook.async_generate_path(webhook_id)}"
+
+    def _url_current(self, webhook_id: str, url: str) -> bool:
+        """Does the stored callback URL still lead here? Trello keeps a dead one active for 30 days or more."""
+        if url.endswith(webhook.async_generate_path(webhook_id)):
+            return url == self._external_url(webhook_id)
+        return _cloud_active(self.hass)  # a cloudhook: it lives as long as the subscription
 
     async def _healthy(self, trello_id: str, url: str) -> bool | None:
         """True/False when Trello answered; None when it could not be checked (rate limit, 5xx, network)."""
@@ -318,7 +333,13 @@ class WebhookManager:
                 self.entry.async_start_reauth(self.hass)
             _LOGGER.debug("Could not check Trello webhook: %s", reason_code(err))
             return None
-        return bool(info.get("active")) and info.get("callbackURL") == url
+        # Trello resets consecutiveFailures on a success, so above 0 its last delivery failed. Creating the
+        # webhook again makes Trello test the URL.
+        return (
+            bool(info.get("active"))
+            and info.get("callbackURL") == url
+            and not info.get("consecutiveFailures")
+        )
 
     async def _delete_quietly(self, trello_id: str) -> bool:
         try:

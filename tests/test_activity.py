@@ -327,13 +327,14 @@ async def test_newest_id_tracks_latest_date():
 
 async def test_memory_is_bounded():
     proc, _, fired = _processor()
+    count = proc.MEMORY + 50
     await proc.async_process(
-        [_comment(f"a{n:03}", f"2026-10-13T12:{n // 60:02}:{n % 60:02}Z") for n in range(250)]
+        [_comment(f"a{n:03}", f"2026-10-13T12:{n // 60:02}:{n % 60:02}Z") for n in range(count)]
     )
     await proc.async_process(
         [_comment("a000", "2026-10-13T12:00:00Z")]
-    )  # forgotten after 200 → fires again
-    assert len(fired) == 251
+    )  # forgotten after MEMORY → fires again
+    assert len(fired) == count + 1
 
 
 async def test_listener_removal():
