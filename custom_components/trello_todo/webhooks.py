@@ -73,7 +73,8 @@ async def _delete_cloudhook(hass: HomeAssistant, webhook_id: str) -> None:
 async def delete_cloudhook_quietly(hass: HomeAssistant, webhook_id: str) -> None:
     try:
         await _delete_cloudhook(hass, webhook_id)
-    except (HomeAssistantError, ValueError):  # CloudNotAvailable, or no cloudhook for this id
+    # CloudNotAvailable or a dropped cloud connection (ClientError), or no cloudhook for this id
+    except (ClientError, HomeAssistantError, ValueError):
         pass
 
 
