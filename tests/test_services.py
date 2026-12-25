@@ -17,6 +17,7 @@ from .common import (
     card,
     card_url,
     checklists_url,
+    make_entry,
 )
 
 INFO = {
@@ -664,3 +665,29 @@ async def test_card_id_trello_rejects_is_card_not_found(hass, loaded, mock_trell
     with pytest.raises(ServiceValidationError) as info:
         await _call(hass, "archive_card", {"card": "abc"})
     assert info.value.translation_key == "card_not_found"
+
+
+@pytest.mark.parametrize("status", [401, 429, 500])
+async def test_card_ref_skips_a_failing_account(hass, load_entry, mock_trello, status):
+    """A failing first account must not block a card only the second account can see."""
+    await load_entry()
+    second = make_entry(hass, board_subentry("b2", "Projects", "archive", None), user_id="m2")
+    assert await hass.config_entries.async_setup(second.entry_id)
+    await hass.async_block_till_done()
+    mock_trello.get(card_url("w1"), status=status)  # first account
+    _card_get(mock_trello, "w1", "b2", "l_venues", "Book venue")  # second account
+    mock_trello.post(f"{API}/cards/w1/actions/comments", payload={"id": "act1"})
+    result = await _call(hass, "add_comment", {"card": "w1", "text": "hi"}, response=True)
+    assert result["comment_id"] == "act1"
+
+
+async def test_card_ref_reports_the_failure_when_no_account_finds_it(hass, load_entry, mock_trello):
+    await load_entry()
+    second = make_entry(hass, board_subentry("b2", "Projects", "archive", None), user_id="m2")
+    assert await hass.config_entries.async_setup(second.entry_id)
+    await hass.async_block_till_done()
+    mock_trello.get(card_url("w1"), status=500)
+    mock_trello.get(card_url("w1"), status=404)
+    with pytest.raises(HomeAssistantError) as info:
+        await _call(hass, "add_comment", {"card": "w1", "text": "hi"})
+    assert info.value.translation_key == "api_error"

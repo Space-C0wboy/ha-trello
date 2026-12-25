@@ -121,17 +121,17 @@ async def _resolve_card(hass: HomeAssistant, data: dict[str, Any]) -> CardTarget
         ref = parse_card_ref(data["card"])
         boards = _boards(hass)
         accounts = {id(c.client): c for c in boards.values()}  # one client per Trello account
+        failed: tuple[TrelloBoardCoordinator, Exception] | None = None
         for coordinator in accounts.values():
             try:
                 raw = await coordinator.client.get_card(ref)
             except TrelloAccessError:
                 continue
-            except TrelloError as err:
-                if err.status == 400:  # Trello's "invalid id": a typo, not an outage
-                    continue
-                _raise_api(hass, coordinator, err)
-            except (ClientError, HomeAssistantError) as err:  # TrelloError is handled above
-                _raise_api(hass, coordinator, err)
+            except (TrelloError, ClientError, HomeAssistantError) as err:
+                # 400 is Trello's "invalid id" (a typo). Anything else must not hide another account's card.
+                if not (isinstance(err, TrelloError) and err.status == 400):
+                    failed = failed or (coordinator, err)
+                continue
             target = boards.get(raw.get("idBoard", ""))
             if target is None:
                 raise ResolveError("card_board_not_configured", card=data["card"])
@@ -142,6 +142,8 @@ async def _resolve_card(hass: HomeAssistant, data: dict[str, Any]) -> CardTarget
                 raw.get("name") or "",
                 raw.get("shortUrl") or "",
             )
+        if failed:
+            _raise_api(hass, *failed)
         raise ResolveError("card_not_found", card=data["card"])
     coordinator, list_id = _todo_list(hass, data["entity_id"])
     try:
