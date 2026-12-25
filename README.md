@@ -178,6 +178,8 @@ Every event carries `card_id`, `card_name`, `card_url`, `list_id`, `list_name`, 
 
 ### Example automations
 
+A state trigger on the event entity also fires when the integration reloads and restores the last event, and when the `source` attribute changes. Keep the template condition from the examples below in your own automations, so an old event does not run them again.
+
 Notify when someone else comments:
 
 ```yaml
@@ -193,6 +195,10 @@ conditions:
     entity_id: event.household_activity
     attribute: by_me
     state: false
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.from_state.state != 'unavailable'
+      and trigger.from_state.attributes.get('action_id') != trigger.to_state.attributes.get('action_id') }}
 actions:
   - action: notify.notify
     data:
@@ -317,6 +323,10 @@ conditions:
     entity_id: event.household_activity
     attribute: to_done_list
     state: true
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.from_state.state != 'unavailable'
+      and trigger.from_state.attributes.get('action_id') != trigger.to_state.attributes.get('action_id') }}
 actions:
   - action: trello_todo.add_comment
     data:
