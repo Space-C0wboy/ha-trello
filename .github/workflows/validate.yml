@@ -10,6 +10,9 @@ on:
 permissions:
   contents: read
 
+# The commit pins below cover each action.yml only. The hassfest and HACS actions then pull their container images by
+# a moving tag (latest, main), so that code can change without review. Accepted: validators should run current
+# rules, and these jobs hold a read-only token and no other secrets.
 jobs:
   hassfest:
     runs-on: ubuntu-latest
