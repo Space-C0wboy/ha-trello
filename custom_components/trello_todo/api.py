@@ -18,6 +18,7 @@ BOARD_PARAMS = {
     "cards": "open",
     "card_fields": "name,desc,due,dueComplete,start,idList,idLabels,idMembers,pos,shortUrl,dateLastActivity",
     "labels": "all",
+    "labels_limit": "1000",  # Trello returns only 50 by default
     "label_fields": "name,color",
     "members": "all",
     "member_fields": "fullName,initials,username",
