@@ -23,7 +23,14 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from .api import TrelloAccessError, TrelloAuthError, TrelloClient, TrelloError, reason_code
+from .api import (
+    TrelloAccessError,
+    TrelloAuthError,
+    TrelloBoard,
+    TrelloClient,
+    TrelloError,
+    reason_code,
+)
 from .const import DOMAIN
 from .coordinator import TrelloBoardCoordinator
 from .resolve import (
@@ -121,17 +128,17 @@ async def _resolve_card(hass: HomeAssistant, data: dict[str, Any]) -> CardTarget
         ref = parse_card_ref(data["card"])
         boards = _boards(hass)
         accounts = {id(c.client): c for c in boards.values()}  # one client per Trello account
+        failed: tuple[TrelloBoardCoordinator, Exception] | None = None
         for coordinator in accounts.values():
             try:
                 raw = await coordinator.client.get_card(ref)
             except TrelloAccessError:
                 continue
-            except TrelloError as err:
-                if err.status == 400:  # Trello's "invalid id": a typo, not an outage
-                    continue
-                _raise_api(hass, coordinator, err)
-            except (ClientError, HomeAssistantError) as err:  # TrelloError is handled above
-                _raise_api(hass, coordinator, err)
+            except (TrelloError, ClientError, HomeAssistantError) as err:
+                # 400 is Trello's "invalid id" (a typo). Anything else must not hide another account's card.
+                if not (isinstance(err, TrelloError) and err.status == 400):
+                    failed = failed or (coordinator, err)
+                continue
             target = boards.get(raw.get("idBoard", ""))
             if target is None:
                 raise ResolveError("card_board_not_configured", card=data["card"])
@@ -142,6 +149,8 @@ async def _resolve_card(hass: HomeAssistant, data: dict[str, Any]) -> CardTarget
                 raw.get("name") or "",
                 raw.get("shortUrl") or "",
             )
+        if failed:
+            _raise_api(hass, *failed)
         raise ResolveError("card_not_found", card=data["card"])
     coordinator, list_id = _todo_list(hass, data["entity_id"])
     try:
@@ -243,9 +252,24 @@ def _handler(
     return wrapper
 
 
-def _names(values: list[str]) -> list[str]:
-    """Label/member inputs: a list, comma-separated text, or both; blank rows from the UI are ignored."""
-    return [part.strip() for value in values for part in str(value).split(",") if part.strip()]
+def _resolve_names(
+    resolve: Callable[[TrelloBoard, str], str], board: TrelloBoard, values: list[str]
+) -> list[str]:
+    """Label/member inputs: a list, comma-separated text, or both; blank rows from the UI are ignored.
+
+    An entry is split on commas only if it isn't a name itself ("Food, drink").
+    """
+    ids: list[str] = []
+    for value in (v.strip() for v in values):
+        if not value:
+            continue
+        try:
+            ids.append(resolve(board, value))
+        except ResolveError as err:
+            if "," not in value or not err.key.endswith("_not_found"):
+                raise
+            ids.extend(resolve(board, part.strip()) for part in value.split(",") if part.strip())
+    return ids
 
 
 def _due(value: Any) -> str | None:
@@ -260,7 +284,11 @@ def _due(value: Any) -> str | None:
         text = str(value).strip()
         if len(text) == 10 and (day := dt_util.parse_date(text)) is not None:
             return due_to_trello(day)
-        if (parsed := dt_util.parse_datetime(text)) is None:
+        try:
+            parsed = dt_util.parse_datetime(text)
+        except ValueError:  # well formed, but no such date: "2026-02-30 09:15"
+            parsed = None
+        if parsed is None:
             raise ResolveError("invalid_due", value=text)
     if parsed.tzinfo is None:
         parsed = parsed.replace(tzinfo=dt_util.get_default_time_zone())
@@ -301,14 +329,10 @@ async def _create_card(call: ServiceCall) -> Result:
         fields["desc"] = data["description"]
     if (due := _due(data.get("due"))) is not None:
         fields["due"] = due
-    if _names(data.get("labels") or []):
-        fields["idLabels"] = ",".join(
-            resolve_label(board, value) for value in _names(data["labels"])
-        )
-    if _names(data.get("members") or []):
-        fields["idMembers"] = ",".join(
-            resolve_member(board, value) for value in _names(data["members"])
-        )
+    if labels := _resolve_names(resolve_label, board, data.get("labels") or []):
+        fields["idLabels"] = ",".join(labels)
+    if members := _resolve_names(resolve_member, board, data.get("members") or []):
+        fields["idMembers"] = ",".join(members)
     raw = await _api(hass, coordinator, lambda client: client.create_card(fields))
     return _info(coordinator, raw), [coordinator]
 

@@ -8,6 +8,7 @@ from datetime import timedelta
 from unittest.mock import AsyncMock, patch
 
 import pytest
+from aiohttp import ClientConnectionResetError
 from homeassistant.exceptions import HomeAssistantError
 from homeassistant.helpers.network import NoURLAvailableError
 from homeassistant.util import dt as dt_util
@@ -576,6 +577,46 @@ async def test_unloaded_manager_does_nothing(hass, webhook_entry, mock_trello):
     assert dict(webhook_entry.data["webhooks"]) == state
 
 
+@pytest.mark.parametrize("reloaded", [False, True])
+@pytest.mark.parametrize(
+    ("create_fails", "delete_fails"), [(True, False), (False, False), (False, True)]
+)
+async def test_unload_during_webhook_creation(
+    hass, webhook_entry, create_fails, delete_fails, reloaded
+):
+    """No feed poller after a late result; its ids are kept unless a newer manager saved its own."""
+    manager = webhook_entry.runtime_data.webhooks
+    coordinator = _coordinator(webhook_entry)
+    manager._save("b1", None)
+    urls = []
+
+    async def create(url, *_args):
+        urls.append(url)
+        manager.async_unload()
+        coordinator.async_stop_feed()  # the other unload callback
+        if reloaded:
+            manager._save("b1", {"webhook_id": "newer"})
+        if create_fails:
+            raise HomeAssistantError("late")
+        return {"id": "w9"}
+
+    delete = AsyncMock(side_effect=HomeAssistantError("down") if delete_fails else None)
+    with (
+        patch.object(manager.client, "create_webhook", create),
+        patch.object(manager.client, "delete_webhook", delete),
+    ):
+        await manager.async_ensure(coordinator)
+
+    assert coordinator._feed_unsub is None
+    saved = webhook_entry.data["webhooks"]["b1"]
+    if reloaded:
+        assert saved == {"webhook_id": "newer"}
+    else:
+        assert urls[0].endswith(saved["webhook_id"])
+        assert saved.get("trello_webhook_id") == ("w9" if delete_fails else None)
+    assert delete.await_count == (0 if create_fails else 1)
+
+
 async def test_failure_reason_is_a_code(hass, setup_credentials, mock_trello, external_url, caplog):
     """I4: Trello's error text (which can quote the callback URL) never reaches logs or diagnostics."""
     entry = make_entry(hass)
@@ -798,3 +839,17 @@ async def test_entry_removal_deletes_retired_cloudhooks(hass, webhook_entry, moc
         assert await hass.config_entries.async_remove(webhook_entry.entry_id)
         await hass.async_block_till_done()
     assert [c.args[1] for c in delete.await_args_list] == ["old"]
+
+
+async def test_retired_cloudhook_error_does_not_skip_removal_cleanup(
+    hass, webhook_entry, mock_trello
+):
+    """A closing Nabu Casa connection must not leave the account's Trello webhooks behind."""
+    hass.config_entries.async_update_entry(
+        webhook_entry, data={**webhook_entry.data, "retired_webhooks": ["old"]}
+    )
+    mock_trello.delete(f"{WEBHOOKS_URL}/w1", payload={})
+    with patch(f"{CLOUD}._delete_cloudhook", AsyncMock(side_effect=ClientConnectionResetError)):
+        assert await hass.config_entries.async_remove(webhook_entry.entry_id)
+        await hass.async_block_till_done()
+    assert calls(mock_trello, "DELETE", f"{WEBHOOKS_URL}/w1")

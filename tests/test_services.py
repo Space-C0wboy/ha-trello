@@ -17,6 +17,7 @@ from .common import (
     card,
     card_url,
     checklists_url,
+    make_entry,
 )
 
 INFO = {
@@ -274,6 +275,14 @@ async def test_set_due_needs_something(hass, loaded):
     with pytest.raises(ServiceValidationError) as info:
         await _call(hass, "set_due", {"entity_id": "todo.alex", "card_name": "Pay invoice"})
     assert info.value.translation_key == "due_required"
+
+
+@pytest.mark.parametrize("due", ["2026-02-30", "2026-02-30 09:15", "2026-10-20 25:00"])
+async def test_set_due_invalid(hass, loaded, due):
+    data = {"entity_id": "todo.alex", "card_name": "Pay invoice", "due": due}
+    with pytest.raises(ServiceValidationError) as info:
+        await _call(hass, "set_due", data)
+    assert info.value.translation_key == "invalid_due"
 
 
 async def test_response_only_when_asked(hass, loaded, mock_trello):
@@ -605,6 +614,22 @@ async def test_create_card_labels_comma_separated_and_blanks(hass, loaded, mock_
     assert body["idMembers"] == "m2"
 
 
+async def test_create_card_name_with_a_comma_is_not_split(hass, load_entry, mock_trello):
+    data = board()
+    data["labels"].append({"id": "lb3", "name": "Food, drink", "color": "blue"})
+    data["members"].append({"id": "m3", "fullName": "Doe, Jo", "initials": "J", "username": "jo"})
+    await load_entry(b1=data)
+    mock_trello.post(f"{API}/cards", payload=card("new", "Fix", "l_sam", 99))
+    await _call(
+        hass,
+        "create_card",
+        {"list": "Sam", "name": "Fix", "labels": ["Food, drink", "urgent"], "members": "Doe, Jo"},
+    )
+    body = bodies(mock_trello, "POST", f"{API}/cards")[0]
+    assert body["idLabels"] == "lb3,lb1"
+    assert body["idMembers"] == "m3"
+
+
 async def test_not_found_inside_action_is_not_blamed_on_the_card(hass, loaded, mock_trello):
     """A 404 on the write (e.g. a list deleted since the last refresh) is "card or something it refers to"."""
     mock_trello.put(card_url("c1"), status=404, body="not found")
@@ -664,3 +689,29 @@ async def test_card_id_trello_rejects_is_card_not_found(hass, loaded, mock_trell
     with pytest.raises(ServiceValidationError) as info:
         await _call(hass, "archive_card", {"card": "abc"})
     assert info.value.translation_key == "card_not_found"
+
+
+@pytest.mark.parametrize("status", [401, 429, 500])
+async def test_card_ref_skips_a_failing_account(hass, load_entry, mock_trello, status):
+    """A failing first account must not block a card only the second account can see."""
+    await load_entry()
+    second = make_entry(hass, board_subentry("b2", "Projects", "archive", None), user_id="m2")
+    assert await hass.config_entries.async_setup(second.entry_id)
+    await hass.async_block_till_done()
+    mock_trello.get(card_url("w1"), status=status)  # first account
+    _card_get(mock_trello, "w1", "b2", "l_venues", "Book venue")  # second account
+    mock_trello.post(f"{API}/cards/w1/actions/comments", payload={"id": "act1"})
+    result = await _call(hass, "add_comment", {"card": "w1", "text": "hi"}, response=True)
+    assert result["comment_id"] == "act1"
+
+
+async def test_card_ref_reports_the_failure_when_no_account_finds_it(hass, load_entry, mock_trello):
+    await load_entry()
+    second = make_entry(hass, board_subentry("b2", "Projects", "archive", None), user_id="m2")
+    assert await hass.config_entries.async_setup(second.entry_id)
+    await hass.async_block_till_done()
+    mock_trello.get(card_url("w1"), status=500)
+    mock_trello.get(card_url("w1"), status=404)
+    with pytest.raises(HomeAssistantError) as info:
+        await _call(hass, "add_comment", {"card": "w1", "text": "hi"})
+    assert info.value.translation_key == "api_error"

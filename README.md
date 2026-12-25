@@ -178,6 +178,8 @@ Every event carries `card_id`, `card_name`, `card_url`, `list_id`, `list_name`, 
 
 ### Example automations
 
+A state trigger on the event entity also fires when the integration reloads and restores the last event, and when the `source` attribute changes. Keep the template condition from the examples below in your own automations, so an old event does not run them again.
+
 Notify when someone else comments:
 
 ```yaml
@@ -193,6 +195,10 @@ conditions:
     entity_id: event.household_activity
     attribute: by_me
     state: false
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.from_state.state != 'unavailable'
+      and trigger.from_state.attributes.get('action_id') != trigger.to_state.attributes.get('action_id') }}
 actions:
   - action: notify.notify
     data:
@@ -294,6 +300,7 @@ Automations and scripts can change Trello with these actions. You'll find them u
 **Names, not ids.** Give boards, lists, labels and members by name, matched case-insensitively. Their Trello ids work too.
 - A label without a name can be given by its colour, for example `green`.
 - A member can be given by full name or username.
+- In `create_card`, `labels` and `members` also take comma-separated text. An entry that is itself a name, such as `"Food, drink"`, is used whole rather than split.
 - If a name matches more than one thing, the action fails with a clear error rather than guessing.
 
 **Safe to repeat.** Adding a label or member that's already on the card, or removing one that isn't, counts as success.
@@ -317,6 +324,10 @@ conditions:
     entity_id: event.household_activity
     attribute: to_done_list
     state: true
+  - condition: template
+    value_template: >-
+      {{ trigger.from_state is not none and trigger.from_state.state != 'unavailable'
+      and trigger.from_state.attributes.get('action_id') != trigger.to_state.attributes.get('action_id') }}
 actions:
   - action: trello_todo.add_comment
     data:
