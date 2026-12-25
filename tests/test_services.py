@@ -606,6 +606,22 @@ async def test_create_card_labels_comma_separated_and_blanks(hass, loaded, mock_
     assert body["idMembers"] == "m2"
 
 
+async def test_create_card_name_with_a_comma_is_not_split(hass, load_entry, mock_trello):
+    data = board()
+    data["labels"].append({"id": "lb3", "name": "Food, drink", "color": "blue"})
+    data["members"].append({"id": "m3", "fullName": "Doe, Jo", "initials": "J", "username": "jo"})
+    await load_entry(b1=data)
+    mock_trello.post(f"{API}/cards", payload=card("new", "Fix", "l_sam", 99))
+    await _call(
+        hass,
+        "create_card",
+        {"list": "Sam", "name": "Fix", "labels": ["Food, drink", "urgent"], "members": "Doe, Jo"},
+    )
+    body = bodies(mock_trello, "POST", f"{API}/cards")[0]
+    assert body["idLabels"] == "lb3,lb1"
+    assert body["idMembers"] == "m3"
+
+
 async def test_not_found_inside_action_is_not_blamed_on_the_card(hass, loaded, mock_trello):
     """A 404 on the write (e.g. a list deleted since the last refresh) is "card or something it refers to"."""
     mock_trello.put(card_url("c1"), status=404, body="not found")

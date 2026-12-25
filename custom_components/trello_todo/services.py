@@ -23,7 +23,14 @@ from homeassistant.helpers import config_validation as cv
 from homeassistant.helpers import entity_registry as er
 from homeassistant.util import dt as dt_util
 
-from .api import TrelloAccessError, TrelloAuthError, TrelloClient, TrelloError, reason_code
+from .api import (
+    TrelloAccessError,
+    TrelloAuthError,
+    TrelloBoard,
+    TrelloClient,
+    TrelloError,
+    reason_code,
+)
 from .const import DOMAIN
 from .coordinator import TrelloBoardCoordinator
 from .resolve import (
@@ -245,9 +252,24 @@ def _handler(
     return wrapper
 
 
-def _names(values: list[str]) -> list[str]:
-    """Label/member inputs: a list, comma-separated text, or both; blank rows from the UI are ignored."""
-    return [part.strip() for value in values for part in str(value).split(",") if part.strip()]
+def _resolve_names(
+    resolve: Callable[[TrelloBoard, str], str], board: TrelloBoard, values: list[str]
+) -> list[str]:
+    """Label/member inputs: a list, comma-separated text, or both; blank rows from the UI are ignored.
+
+    An entry is split on commas only if it isn't a name itself ("Food, drink").
+    """
+    ids: list[str] = []
+    for value in (v.strip() for v in values):
+        if not value:
+            continue
+        try:
+            ids.append(resolve(board, value))
+        except ResolveError as err:
+            if "," not in value or not err.key.endswith("_not_found"):
+                raise
+            ids.extend(resolve(board, part.strip()) for part in value.split(",") if part.strip())
+    return ids
 
 
 def _due(value: Any) -> str | None:
@@ -303,14 +325,10 @@ async def _create_card(call: ServiceCall) -> Result:
         fields["desc"] = data["description"]
     if (due := _due(data.get("due"))) is not None:
         fields["due"] = due
-    if _names(data.get("labels") or []):
-        fields["idLabels"] = ",".join(
-            resolve_label(board, value) for value in _names(data["labels"])
-        )
-    if _names(data.get("members") or []):
-        fields["idMembers"] = ",".join(
-            resolve_member(board, value) for value in _names(data["members"])
-        )
+    if labels := _resolve_names(resolve_label, board, data.get("labels") or []):
+        fields["idLabels"] = ",".join(labels)
+    if members := _resolve_names(resolve_member, board, data.get("members") or []):
+        fields["idMembers"] = ",".join(members)
     raw = await _api(hass, coordinator, lambda client: client.create_card(fields))
     return _info(coordinator, raw), [coordinator]
 

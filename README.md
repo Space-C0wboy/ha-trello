@@ -300,6 +300,7 @@ Automations and scripts can change Trello with these actions. You'll find them u
 **Names, not ids.** Give boards, lists, labels and members by name, matched case-insensitively. Their Trello ids work too.
 - A label without a name can be given by its colour, for example `green`.
 - A member can be given by full name or username.
+- In `create_card`, `labels` and `members` also take comma-separated text. An entry that is itself a name, such as `"Food, drink"`, is used whole rather than split.
 - If a name matches more than one thing, the action fails with a clear error rather than guessing.
 
 **Safe to repeat.** Adding a label or member that's already on the card, or removing one that isn't, counts as success.
